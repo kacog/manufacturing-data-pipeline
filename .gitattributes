@@ -1,0 +1,12 @@
+# Normalize text files to LF in the repository
+* text=auto eol=lf
+
+# Windows batch scripts
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Binary files
+*.png binary
+*.jpg binary
+*.xlsx binary
+*.pbix binary

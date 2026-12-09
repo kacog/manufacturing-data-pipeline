@@ -1,0 +1,12 @@
+-r requirements.txt
+
+# Development dependencies
+pytest==9.2.0
+ruff==0.17.6
+
+# Transitive development dependencies
+colorama==0.4.6; sys_platform == "win32"
+iniconfig==2.3.1
+packaging==26.4
+pluggy==1.7.0
+Pygments==2.21.0

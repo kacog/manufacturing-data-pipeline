@@ -1,0 +1,22 @@
+# Python virtual environment
+.venv/
+.venv-repro/
+
+# IDE settings
+.vscode/
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+
+# Python bytecode
+__pycache__/
+*.pyc
+
+# Testing and linting caches
+.pytest_cache/
+.ruff_cache/
+
+# Application logs
+*.log
