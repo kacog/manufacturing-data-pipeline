@@ -212,7 +212,7 @@ Planned controls include:
 
 ## Project Status
 
-Current phase: Sprint 01 - Environment and Setup.
+Current phase: Sprint 02 - Synthetic Data Generation.
 
 - [x] Development environment configuration
 - [x] Local Git repository initialization

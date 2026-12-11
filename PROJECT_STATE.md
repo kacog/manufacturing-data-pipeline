@@ -3,10 +3,10 @@
 ## Project Information
 
 - Project: Manufacturing Data Pipeline
-- Current Sprint: 01 - Environment and Setup
-- Deliverable: DE-001 - Initial Repository
+- Current Sprint: 02 - Synthetic Data Generation
+- Deliverable: DE-002 - Synthetic Datasets
 - Status: In Progress
-- Last Updated: 2026-12-09
+- Last Updated: 2026-12-11
 
 ## Completed Activities
 
@@ -23,6 +23,9 @@
 - [x] Initial Git commit
 - [x] Remote repository publication
 - [x] Independent repository and commit verification
+- [x] DE-001 deliverable approved (96.05/100)
+- [x] Sprint 01 completed
+- [x] Sprint 02 activated in the Learning Hub
 
 ## Technical Environment
 
@@ -78,14 +81,18 @@ Pip dependency checks completed without errors.
 
 ## Next Actions
 
-
-1. Complete the DE-001 deliverable assessment.
-2. Update the Learning Hub with verified evidence.
-3. Begin Sprint 02 after formal approval.
+1. Define synthetic dataset schemas and business rules.
+2. Implement a reproducible synthetic data generator.
+3. Introduce and document intentional data quality defects.
+4. Validate generated datasets.
+5. Document schemas and generation instructions.
+6. Submit DE-002 for technical assessment.
+7. Update the Learning Hub with verified evidence.
 
 ## Next Sprint
 
-Sprint 02 - Synthetic Data Generation.
+Sprint 03 - Data Modeling.
 
-Generate reproducible manufacturing datasets representing
-production records, equipment downtime, and quality events.
+Design the relational and dimensional data models
+for the manufacturing pipeline, including entities,
+relationships, keys, constraints, and data types.
