@@ -59,6 +59,16 @@
 - Validate data integrity using explicit data quality rules.
 - Use Pytest fixtures and parametrization for automated testing.
 - Verify simulation reproducibility through complete dataset comparisons.
+- Aggregate downtime by production ID using dictionary-based lookups.
+- Calculate operating time from planned time and accumulated downtime.
+- Simulate bounded production performance using a seeded random generator.
+- Use Fraction for exact decimal arithmetic in production calculations.
+- Apply floor rounding only to final completed production quantities.
+- Preserve original production records during data enrichment.
+- Use independent seeded generators for reproducibility testing.
+- Use mocking to isolate stochastic dependencies in integration tests.
+- Stop pipeline execution when critical validation errors are detected.
+- Calculate global availability using aggregated planned and operating time.
 
 ## Validation Status
 
@@ -81,7 +91,17 @@
 | Full simulation reproducibility | Passed |
 | Downtime attempt limit and logging | Passed |
 | Ruff linting and formatting | Passed |
-| Automated unit tests | 12/12 Passed |
+| Downtime aggregation | Passed |
+| Operating time calculation | Passed |
+| Performance simulation | Passed |
+| Production quantity calculation | Passed |
+| Numerical precision validation | Passed |
+| Production quantity integration | Passed |
+| Input immutability | Passed |
+| Production ID preservation | Passed |
+| Theoretical production capacity validation | Passed |
+| Full production simulation | Passed |
+| Automated tests | 79/79 Passed |
 | Continuous integration | Pending |
 
 Reproducibility validated on Windows with Python 3.12.10.
@@ -91,14 +111,17 @@ Pip dependency checks completed without errors.
 
 ## Known Limitations
 
+## Known Limitations
+
 - Synthetic production and downtime records are currently generated in memory.
-- Production quantities have not been generated.
+- Production quantities are generated but not yet exported.
 - Quality events have not been generated.
 - CSV dataset export has not been implemented.
+- Intentional data quality defects have not been introduced.
 - ETL modules have not been implemented.
 - The project database schema has not been created.
-- Automated tests are implemented locally, but CI workflows remain pending.
-- Comprehensive validation of invalid simulation configurations remains pending.
+- CI workflows remain pending.
+- Comprehensive validation of simulation configurations remains pending.
 - Cross-platform reproducibility has not been independently verified.
 
 ## Sprint 02 Progress
@@ -109,11 +132,13 @@ Pip dependency checks completed without errors.
 - [x] 2.3.2 Master Data Generation
 - [x] 2.3.3 Production Scheduling
 - [x] 2.3.4 Downtime Generation
-- [ ] 2.3.5 Production Quantities
+- [x] 2.3.5 Production Quantities
 - [ ] 2.3.6 Quality Events
 - [ ] 2.3.7 CSV Export
 - [ ] 2.4 Intentional Defects and Validation
 - [ ] 2.5 Documentation and Technical Defense
+
+### Latest Validation
 
 ### Latest Validation
 
@@ -125,16 +150,27 @@ Pip dependency checks completed without errors.
 - Segments per shift: 2
 - Production records: 1620
 - Unique production IDs: 1620
+- Enriched production records: 1620
 - Total planned minutes: 388800
 - Total planned machine hours: 6480
 - Downtime records: 2351
+- Production records with downtime: 1203
+- Total downtime minutes: 40480
+- Total operating minutes: 348320
+- Total operating machine hours: 5805.33
+- Global availability: 89.59%
+- Total units produced: 529813
+- Average units per production record: 327.05
+- Minimum units per production record: 135
+- Maximum units per production record: 648
+- Records with zero production: 0
 - Downtime validation errors: 0
-- Automated tests: 12 passed
-- Test execution time: 1.32 seconds
+- Automated tests: 79 passed
+- Production quantity integration tests: 8 passed
+- Test execution time: 3.25 seconds
 - Ruff check: Passed
-- Full dataset reproducibility: Passed
-- SHA-256 console output comparison: Passed
-- Validation scope: Local execution, automated testing, and guided code review
+- Git diff check: Passed
+- Validation scope: Local execution, automated testing and guided code review
 
 ### Data Quality Rules
 
@@ -151,22 +187,25 @@ Pip dependency checks completed without errors.
 
 ### Recovery Checkpoint
 
-- Last completed activity: 2.3.4 Downtime Generation
-- Next activity: 2.3.5 Production Quantities
+### Recovery Checkpoint
+
+- Last completed activity: 2.3.5 Production Quantities
+- Next activity: 2.3.6 Quality Events
 - Deliverable DE-002: Pending
-- Latest technical evidence: 12 automated tests passed
+- Latest technical evidence: 79 automated tests passed
+- Production quantities integrated into main()
 - Remote verification of latest changes: Pending
 
 ## Next Actions
 
-1. Implement synthetic production quantities.
-2. Calculate operating time and theoretical production capacity.
-3. Generate synthetic quality events.
+1. Define synthetic quality event generation rules.
+2. Implement rejected and good production unit calculations.
+3. Validate production and quality consistency.
 4. Implement CSV dataset export.
 5. Introduce and document intentional data quality defects.
-6. Validate generated datasets.
+6. Validate complete dataset reproducibility.
 7. Extend automated test coverage.
-8. Document schemas and generation instructions.
+8. Update technical documentation.
 9. Submit DE-002 for technical assessment.
 10. Update the Learning Hub with verified evidence.
 

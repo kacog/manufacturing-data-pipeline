@@ -1,7 +1,9 @@
 import logging
+import math
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
+from fractions import Fraction
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -33,6 +35,11 @@ class SimulationConfig:
     min_downtime_minutes: int = 5
     max_downtime_minutes: int = 30
     max_downtime_attempts: int = 100
+    performance_mean: float = 0.90
+    performance_std: float = 0.04
+    min_performance: float = 0.75
+    max_performance: float = 1.00
+    max_performance_attempts: int = 100
 
 
 def generate_shift_windows(
@@ -365,7 +372,169 @@ def validate_downtime_events(
     return errors
 
 
+def aggregate_downtime_minutes(
+    downtime_records: list[dict],
+) -> dict[str, float]:
+
+    downtime_minutes = defaultdict(float)
+
+    for event in downtime_records:
+        production_id = event["production_id"]
+
+        duration = (event["end_time"] - event["start_time"]).total_seconds() / 60
+
+        downtime_minutes[production_id] += duration
+
+    return dict(downtime_minutes)
+
+
+def calculate_operating_minutes(
+    planned_minutes: int,
+    downtime_minutes: float,
+) -> float:
+
+    if planned_minutes <= 0:
+        raise ValueError("DQ-001: Planned minutes must be greater than zero")
+
+    if downtime_minutes < 0:
+        raise ValueError("DQ-002: Downtime minutes cannot be negative")
+
+    if downtime_minutes > planned_minutes:
+        raise ValueError("DQ-003: Downtime exceeds planned minutes")
+
+    return planned_minutes - downtime_minutes
+
+
+def simulate_performance(
+    config: SimulationConfig,
+    rng: np.random.Generator,
+) -> float:
+
+    if not 0.0 < config.performance_mean <= 1.0:
+        raise ValueError("Performance mean must be between 0 and 1")
+
+    if not 0.0 < config.performance_std < float("inf"):
+        raise ValueError("Performance standard deviation must be positive and finite")
+
+    if not (0.0 < config.min_performance < config.max_performance <= 1.0):
+        raise ValueError("Invalid performance limits")
+
+    if (
+        not isinstance(config.max_performance_attempts, int)
+        or isinstance(config.max_performance_attempts, bool)
+        or config.max_performance_attempts <= 0
+    ):
+        raise ValueError("Maximum performance attempts must be a positive integer")
+
+    for _ in range(config.max_performance_attempts):
+        performance = float(
+            rng.normal(
+                config.performance_mean,
+                config.performance_std,
+            )
+        )
+
+        if config.min_performance <= performance <= config.max_performance:
+            return performance
+
+    raise RuntimeError(
+        "Unable to generate valid performance within the maximum number of attempts"
+    )
+
+
+def calculate_total_units(
+    operating_minutes: float,
+    ideal_cycle_time: float,
+    performance: float,
+) -> int:
+    """Calculate completed production units for a production segment.
+
+    Args:
+        operating_minutes: Effective operating time in minutes.
+        ideal_cycle_time: Ideal production time in minutes per unit.
+        performance: Simulated performance ratio in the range (0, 1].
+
+    Returns:
+        Number of completed production units.
+
+    Raises:
+        ValueError: If any input is non-finite or outside its valid range.
+    """
+
+    # Validate operating minutes
+    if not math.isfinite(operating_minutes) or operating_minutes < 0:
+        raise ValueError("operating_minutes must be a finite, non-negative number.")
+
+    # Validate ideal cycle time
+    if not math.isfinite(ideal_cycle_time) or ideal_cycle_time <= 0:
+        raise ValueError("ideal_cycle_time must be a finite, strictly positive number.")
+
+    # Validate performance
+    if not math.isfinite(performance) or not (0.0 < performance <= 1.0):
+        raise ValueError("performance must be finite, greater than 0 and at most 1.")
+
+    # Calculate production units using exact rational arithmetic
+    raw_units = (
+        Fraction(str(operating_minutes))
+        * Fraction(str(performance))
+        / Fraction(str(ideal_cycle_time))
+    )
+
+    # Return completed units only
+    return math.floor(raw_units)
+
+
+def generate_production_quantities(
+    production_records: list[dict],
+    downtime_minutes: dict[str, float],
+    config: SimulationConfig,
+    rng: np.random.Generator,
+) -> list[dict]:
+    """Generate completed units without modifying original production records."""
+
+    enriched_records = []
+
+    for production in production_records:
+        production_id = production["production_id"]
+
+        planned_minutes = production["planned_minutes"]
+        ideal_cycle_time = production["ideal_cycle_time"]
+
+        # Retrieve aggregated downtime
+        downtime = downtime_minutes.get(production_id, 0.0)
+
+        # Calculate actual operating time
+        operating_minutes = calculate_operating_minutes(
+            planned_minutes=planned_minutes,
+            downtime_minutes=downtime,
+        )
+
+        # Simulate production performance
+        performance = simulate_performance(
+            config=config,
+            rng=rng,
+        )
+
+        # Calculate completed production units
+        total_units = calculate_total_units(
+            operating_minutes=operating_minutes,
+            ideal_cycle_time=ideal_cycle_time,
+            performance=performance,
+        )
+
+        # Preserve original production records
+        enriched_production = {
+            **production,
+            "total_units": total_units,
+        }
+
+        enriched_records.append(enriched_production)
+
+    return enriched_records
+
+
 def main():
+    """Execute the synthetic manufacturing data generation pipeline."""
     config = SimulationConfig()
     rng = np.random.default_rng(config.seed)
 
@@ -392,12 +561,38 @@ def main():
         * config.segments_per_shift
     )
 
-    print(f"\nExpected production records: {expected_records}")
+    print("\nProduction scheduling:")
+    print(f"Expected production records: {expected_records}")
     print(f"Actual production records: {len(production_records)}")
 
-    # Inspect first and last records
+    if len(production_records) != expected_records:
+        raise ValueError("Unexpected production record count")
+
+    if not production_records:
+        raise ValueError("No production records generated")
+
+    # Validate unique production identifiers
+    unique_ids = {record["production_id"] for record in production_records}
+
+    print(f"Unique production IDs: {len(unique_ids)}")
+
+    if len(unique_ids) != len(production_records):
+        raise ValueError("Duplicate production identifiers detected")
+
+    # Inspect production records
     print("\nFirst production record:")
     print(production_records[0])
+
+    print("\nLast production record:")
+    print(production_records[-1])
+
+    # Calculate total planned production time
+    total_planned_minutes = sum(
+        record["planned_minutes"] for record in production_records
+    )
+
+    print(f"\nTotal planned minutes: {total_planned_minutes}")
+    print(f"Total planned machine hours: {total_planned_minutes / 60:.2f}")
 
     # Generate downtime events
     downtime_records = generate_downtime_events(
@@ -406,23 +601,6 @@ def main():
         rng,
     )
 
-    print("\nLast production record:")
-    print(production_records[-1])
-
-    # Validate unique production identifiers
-    unique_ids = {record["production_id"] for record in production_records}
-
-    print(f"\nUnique production IDs: {len(unique_ids)}")
-
-    # Calculate total planned production time
-    total_planned_minutes = sum(
-        record["planned_minutes"] for record in production_records
-    )
-
-    print(f"Total planned minutes: {total_planned_minutes}")
-    print(f"Total planned machine hours: {total_planned_minutes / 60:.2f}")
-
-    # Inspect downtime events
     print("\nDowntime generation:")
     print(f"Total downtime events: {len(downtime_records)}")
 
@@ -435,9 +613,9 @@ def main():
 
     # Validate downtime events
     validation_errors = validate_downtime_events(
-        config,
-        production_records,
-        downtime_records,
+        config=config,
+        production_records=production_records,
+        downtime_records=downtime_records,
     )
 
     print("\nDowntime validation:")
@@ -446,8 +624,76 @@ def main():
     if validation_errors:
         for error in validation_errors[:10]:
             print(error)
-    else:
-        print("All downtime validation checks passed!")
+
+        raise ValueError("Downtime validation failed")
+
+    print("All downtime validation checks passed!")
+
+    # Aggregate downtime minutes
+    downtime_minutes = aggregate_downtime_minutes(
+        downtime_records,
+    )
+
+    total_downtime_minutes = sum(downtime_minutes.values())
+
+    print("\nDowntime aggregation:")
+    print(f"Production records with downtime: {len(downtime_minutes)}")
+    print(f"Total downtime minutes: {total_downtime_minutes:.2f}")
+
+    print("\nFirst five aggregated records:")
+
+    for production_id, minutes in list(downtime_minutes.items())[:5]:
+        print(f"{production_id}: {minutes:.2f} minutes")
+
+    # Generate production quantities
+    enriched_records = generate_production_quantities(
+        production_records=production_records,
+        downtime_minutes=downtime_minutes,
+        config=config,
+        rng=rng,
+    )
+
+    # Validate enriched record count
+    if len(enriched_records) != len(production_records):
+        raise ValueError("Production record count changed after enrichment")
+
+    # Calculate global operating time
+    total_operating_minutes = total_planned_minutes - total_downtime_minutes
+
+    availability = total_operating_minutes / total_planned_minutes
+
+    print("\nOperating time calculation:")
+    print(f"Total operating minutes: {total_operating_minutes:.2f}")
+    print(f"Total operating machine hours: {total_operating_minutes / 60:.2f}")
+    print(f"Global availability: {availability:.2%}")
+
+    # Calculate production metrics
+    production_units = [record["total_units"] for record in enriched_records]
+
+    total_units = sum(production_units)
+    average_units = total_units / len(production_units)
+    minimum_units = min(production_units)
+    maximum_units = max(production_units)
+
+    zero_production_records = sum(1 for units in production_units if units == 0)
+
+    # Display production summary
+    print("\nProduction quantities:")
+    print(f"Enriched production records: {len(enriched_records)}")
+    print(f"Total units produced: {total_units:,}")
+    print(f"Average units per record: {average_units:.2f}")
+    print(f"Minimum units per record: {minimum_units}")
+    print(f"Maximum units per record: {maximum_units}")
+    print(f"Records with zero production: {zero_production_records}")
+
+    # Inspect enriched production records
+    print("\nFirst enriched production record:")
+    print(enriched_records[0])
+
+    print("\nLast enriched production record:")
+    print(enriched_records[-1])
+
+    print("\nProduction quantity generation completed successfully!")
 
 
 if __name__ == "__main__":
