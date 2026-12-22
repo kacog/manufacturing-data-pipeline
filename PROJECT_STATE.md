@@ -101,7 +101,13 @@
 | Production ID preservation | Passed |
 | Theoretical production capacity validation | Passed |
 | Full production simulation | Passed |
-| Automated tests | 79/79 Passed |
+| Quality event generation | Passed |
+| Quality event validation | Passed |
+| Rejected unit aggregation | Passed |
+| Quality temporal boundaries | Passed |
+| Quality input immutability | Passed |
+| Full dataset reproducibility | Passed |
+| Automated tests | 143/143 Passed |
 | Continuous integration | Pending |
 
 Reproducibility validated on Windows with Python 3.12.10.
@@ -111,11 +117,7 @@ Pip dependency checks completed without errors.
 
 ## Known Limitations
 
-## Known Limitations
-
-- Synthetic production and downtime records are currently generated in memory.
-- Production quantities are generated but not yet exported.
-- Quality events have not been generated.
+- Synthetic production, downtime and quality records are generated in memory.
 - CSV dataset export has not been implemented.
 - Intentional data quality defects have not been introduced.
 - ETL modules have not been implemented.
@@ -123,6 +125,7 @@ Pip dependency checks completed without errors.
 - CI workflows remain pending.
 - Comprehensive validation of simulation configurations remains pending.
 - Cross-platform reproducibility has not been independently verified.
+- Global performance and OEE calculations remain pending.
 
 ## Sprint 02 Progress
 
@@ -133,81 +136,127 @@ Pip dependency checks completed without errors.
 - [x] 2.3.3 Production Scheduling
 - [x] 2.3.4 Downtime Generation
 - [x] 2.3.5 Production Quantities
-- [ ] 2.3.6 Quality Events
+- [x] 2.3.6 Quality Events
 - [ ] 2.3.7 CSV Export
 - [ ] 2.4 Intentional Defects and Validation
 - [ ] 2.5 Documentation and Technical Defense
 
 ### Latest Validation
 
-### Latest Validation
-
+- Validation date: 2026-12-22
 - Simulation horizon: 90 days
 - Random seed: 42
 - Machines: 3
 - Products: 10
 - Shifts per day: 3
 - Segments per shift: 2
+
+### Production Metrics
+
 - Production records: 1620
 - Unique production IDs: 1620
 - Enriched production records: 1620
 - Total planned minutes: 388800
 - Total planned machine hours: 6480
+- Total units produced: 529813
+- Average units per production record: 327.05
+- Minimum units per production record: 135
+- Maximum units per production record: 648
+- Records with zero production: 0
+
+### Downtime Metrics
+
 - Downtime records: 2351
 - Production records with downtime: 1203
 - Total downtime minutes: 40480
 - Total operating minutes: 348320
 - Total operating machine hours: 5805.33
 - Global availability: 89.59%
-- Total units produced: 529813
-- Average units per production record: 327.05
-- Minimum units per production record: 135
-- Maximum units per production record: 648
-- Records with zero production: 0
 - Downtime validation errors: 0
-- Automated tests: 79 passed
-- Production quantity integration tests: 8 passed
-- Test execution time: 3.25 seconds
+
+### Quality Metrics
+
+- Quality events: 2460
+- Total rejected units: 10837
+- Total good units: 518976
+- Production records with rejections: 1228
+- Production records without rejections: 392
+- Global quality rate: 97.95%
+- Global rejection rate: 2.05%
+- Quality validation errors: 0
+
+### Automated Testing
+
+- Automated tests: 143 passed
+- Previous test count: 79
+- New quality validation tests: 40
+- New quality generation tests: 23
+- New full simulation integration tests: 1
+- Test execution time: 15.45 seconds
 - Ruff check: Passed
 - Git diff check: Passed
-- Validation scope: Local execution, automated testing and guided code review
+- Production dataset reproducibility: Passed
+- Downtime dataset reproducibility: Passed
+- Quality dataset reproducibility: Passed
+- Validation environment: Windows and Python 3.12.10
+- Validation scope: Local execution and automated testing
 
 ### Data Quality Rules
 
 | Rule | Validation | Status |
 |---|---|---|
 | DQ-003 | Accumulated downtime | Passed |
-| DQ-010 | Unique downtime identifiers | Passed |
-| DQ-011 | Production foreign key | Passed |
+| DQ-005 | Non-negative rejected units | Passed |
+| DQ-006 | Aggregated rejections within production | Passed |
+| DQ-010 | Unique downtime and quality IDs | Passed |
+| DQ-011 | Production foreign keys | Passed |
 | DQ-012 | Required fields | Passed |
 | DQ-013 | Timestamp sequence | Passed |
 | DQ-014 | Production window boundaries | Passed |
 | DQ-015 | Downtime overlap detection | Passed |
+| Domain | Quality defect type catalog | Passed |
 | Configuration | Downtime duration limits | Passed |
+| Configuration | Quality generation limits | Passed |
+
+### Quality Generation Decisions
+
+- Generate zero to three quality events per production by default.
+- Generate one to eight rejected units per event by default.
+- Limit rejected units to the remaining production quantity.
+- Stop event generation when remaining units fall below the minimum.
+- Skip production records with zero units.
+- Preserve original production records.
+- Use timezone-aware event timestamps.
+- Apply half-open production intervals [start_time, end_time).
+- Aggregate rejected units independently by production ID.
+- Calculate global quality using aggregated production quantities.
+- Return undefined quality when total production is zero.
+- Treat each rejected unit as belonging to one primary defect.
+- Treat event_time as the rejection registration timestamp.
 
 ### Recovery Checkpoint
 
-### Recovery Checkpoint
-
-- Last completed activity: 2.3.5 Production Quantities
-- Next activity: 2.3.6 Quality Events
+- Current sprint: 02 - Synthetic Data Generation
+- Completed activities: 8/11
+- Last completed activity: 2.3.6 Quality Events
+- Next activity: 2.3.7 CSV Export
 - Deliverable DE-002: Pending
-- Latest technical evidence: 79 automated tests passed
-- Production quantities integrated into main()
+- Latest technical evidence: 143 automated tests passed
+- Production, downtime and quality integrated into main()
+- Full 90-day simulation reproducibility verified locally
 - Remote verification of latest changes: Pending
 
 ## Next Actions
 
-1. Define synthetic quality event generation rules.
-2. Implement rejected and good production unit calculations.
-3. Validate production and quality consistency.
-4. Implement CSV dataset export.
-5. Introduce and document intentional data quality defects.
-6. Validate complete dataset reproducibility.
-7. Extend automated test coverage.
-8. Update technical documentation.
-9. Submit DE-002 for technical assessment.
-10. Update the Learning Hub with verified evidence.
+1. Implement CSV dataset export.
+2. Validate exported schemas and record counts.
+3. Verify CSV round-trip data consistency.
+4. Introduce and document intentional data quality defects.
+5. Validate complete dataset reproducibility.
+6. Extend automated test coverage.
+7. Update technical documentation.
+8. Submit DE-002 for technical assessment.
+9. Update the Learning Hub with verified evidence.
 
 ## Next Sprint
 

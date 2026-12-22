@@ -19,6 +19,16 @@ DOWNTIME_REASONS = (
     ("Cleaning", "Equipment cleaning", "Planned"),
 )
 
+QUALITY_DEFECT_TYPES = (
+    "Underfilling",
+    "Overfilling",
+    "Labeling defect",
+    "Packaging defect",
+    "Sealing defect",
+    "Visual defect",
+    "Contamination",
+)
+
 
 @dataclass(frozen=True)
 class SimulationConfig:
@@ -40,6 +50,11 @@ class SimulationConfig:
     min_performance: float = 0.75
     max_performance: float = 1.00
     max_performance_attempts: int = 100
+    # Quality event configuration
+    min_quality_events: int = 0
+    max_quality_events: int = 3
+    min_rejected_units: int = 1
+    max_rejected_units: int = 8
 
 
 def generate_shift_windows(
@@ -533,7 +548,216 @@ def generate_production_quantities(
     return enriched_records
 
 
-def main():
+def generate_quality_events(
+    config: SimulationConfig,
+    production_records: list[dict],
+    rng: np.random.Generator,
+) -> list[dict]:
+    """Generate synthetic quality events for production records."""
+
+    # Validate quality event configuration
+    if not 0 <= config.min_quality_events <= config.max_quality_events:
+        raise ValueError("Invalid quality event limits")
+
+    if not 1 <= config.min_rejected_units <= config.max_rejected_units:
+        raise ValueError("Invalid rejected unit limits")
+
+    # Initialize quality records and unique event counter
+    quality_records = []
+    quality_counter = 1
+
+    # Iterate through production records
+    for production in production_records:
+        production_id = production["production_id"]
+        production_start = production["start_time"]
+        production_end = production["end_time"]
+        remaining_units = production["total_units"]
+
+        # Validate production data
+        if remaining_units < 0:
+            raise ValueError("Total units cannot be negative")
+
+        if production_end <= production_start:
+            raise ValueError("Invalid production window")
+
+        # Skip production records without sufficient units
+        if remaining_units < config.min_rejected_units:
+            continue
+
+        # Generate the number of quality events
+        number_of_events = int(
+            rng.integers(
+                config.min_quality_events,
+                config.max_quality_events + 1,
+            )
+        )
+
+        # Calculate production window duration in seconds
+        production_duration_seconds = int(
+            (production_end - production_start).total_seconds()
+        )
+
+        if production_duration_seconds < 1:
+            raise ValueError("Production window must be at least one second")
+
+        # Generate quality events for the current production
+        for _ in range(number_of_events):
+            # Stop if insufficient units remain
+            if remaining_units < config.min_rejected_units:
+                break
+
+            # Limit rejected units to available production
+            max_allowed_rejections = min(
+                config.max_rejected_units,
+                remaining_units,
+            )
+
+            # Generate rejected units
+            rejected_units = int(
+                rng.integers(
+                    config.min_rejected_units,
+                    max_allowed_rejections + 1,
+                )
+            )
+
+            # Generate event timestamp within production window
+            event_offset_seconds = int(rng.integers(0, production_duration_seconds))
+
+            event_time = production_start + timedelta(seconds=event_offset_seconds)
+
+            # Select a random defect type
+            defect_type = str(rng.choice(QUALITY_DEFECT_TYPES))
+
+            # Build quality event record
+            quality_record = {
+                "quality_event_id": f"Q{quality_counter:06d}",
+                "production_id": production_id,
+                "event_time": event_time,
+                "defect_type": defect_type,
+                "rejected_units": rejected_units,
+            }
+
+            # Store quality event
+            quality_records.append(quality_record)
+
+            # Update remaining units and event counter
+            remaining_units -= rejected_units
+            quality_counter += 1
+
+    return quality_records
+
+
+def validate_quality_events(
+    production_records: list[dict],
+    quality_records: list[dict],
+) -> list[str]:
+    """Validate quality events against production records."""
+
+    errors = []
+
+    # Build production lookup for efficient foreign key validation
+    production_lookup = {
+        production["production_id"]: production for production in production_records
+    }
+
+    # Initialize validation structures
+    seen_quality_ids = set()
+    rejected_by_production = defaultdict(int)
+
+    # Define required quality fields
+    required_fields = (
+        "quality_event_id",
+        "production_id",
+        "event_time",
+        "defect_type",
+        "rejected_units",
+    )
+
+    # Validate individual quality events
+    for index, quality in enumerate(quality_records):
+        # DQ-012: Required fields must not be null
+        missing_fields = [
+            field for field in required_fields if quality.get(field) is None
+        ]
+
+        if missing_fields:
+            errors.append(
+                f"DQ-012: Quality record {index} has missing fields: {missing_fields}"
+            )
+            continue
+
+        quality_event_id = quality["quality_event_id"]
+        production_id = quality["production_id"]
+        event_time = quality["event_time"]
+        defect_type = quality["defect_type"]
+        rejected_units = quality["rejected_units"]
+
+        # DQ-010: Quality event IDs must be unique
+        if quality_event_id in seen_quality_ids:
+            errors.append(f"DQ-010: Duplicate quality_event_id {quality_event_id}")
+
+        seen_quality_ids.add(quality_event_id)
+
+        # DQ-011: Production ID must exist
+        if production_id not in production_lookup:
+            errors.append(
+                f"DQ-011: Quality event {quality_event_id} "
+                f"references unknown production_id {production_id}"
+            )
+            continue
+
+        production = production_lookup[production_id]
+
+        # Validate defect type
+        if defect_type not in QUALITY_DEFECT_TYPES:
+            errors.append(
+                f"Invalid defect type for quality event "
+                f"{quality_event_id}: {defect_type}"
+            )
+
+        # DQ-014: Event must occur within production window
+        if (
+            not isinstance(event_time, datetime)
+            or event_time.tzinfo is None
+            or event_time.utcoffset() is None
+            or not (production["start_time"] <= event_time < production["end_time"])
+        ):
+            errors.append(
+                f"DQ-014: Quality event {quality_event_id} "
+                f"outside production window or invalid timestamp"
+            )
+
+        # DQ-005: Rejected units must be non-negative integers
+        if (
+            isinstance(rejected_units, bool)
+            or not isinstance(rejected_units, int)
+            or rejected_units < 0
+        ):
+            errors.append(
+                f"DQ-005: Invalid rejected units for "
+                f"quality event {quality_event_id}: "
+                f"{rejected_units}"
+            )
+            continue
+
+        # Aggregate rejected units by production ID
+        rejected_by_production[production_id] += rejected_units
+
+    # DQ-006: Total rejected units must not exceed production
+    for production_id, total_rejected in rejected_by_production.items():
+        total_units = production_lookup[production_id]["total_units"]
+
+        if total_rejected > total_units:
+            errors.append(
+                f"DQ-006: Production {production_id} "
+                f"has {total_rejected} rejected units "
+                f"but only {total_units} total units"
+            )
+
+    return errors
+
+
+def main() -> tuple[list[dict], list[dict], list[dict]]:
     """Execute the synthetic manufacturing data generation pipeline."""
     config = SimulationConfig()
     rng = np.random.default_rng(config.seed)
@@ -694,6 +918,75 @@ def main():
     print(enriched_records[-1])
 
     print("\nProduction quantity generation completed successfully!")
+
+    # Generate quality events
+    quality_records = generate_quality_events(
+        config=config,
+        production_records=enriched_records,
+        rng=rng,
+    )
+
+    print("\nQuality event generation:")
+    print(f"Total quality events: {len(quality_records):,}")
+
+    # Validate quality events
+    quality_errors = validate_quality_events(
+        production_records=enriched_records,
+        quality_records=quality_records,
+    )
+
+    print("\nQuality validation:")
+    print(f"Total validation errors: {len(quality_errors)}")
+
+    if quality_errors:
+        for error in quality_errors[:10]:
+            print(error)
+
+        raise ValueError(f"Quality validation failed with {len(quality_errors)} errors")
+
+    print("All quality validation checks passed!")
+
+    # Calculate total rejected units
+    total_rejected_units = sum(event["rejected_units"] for event in quality_records)
+
+    # Calculate total good units
+    total_good_units = total_units - total_rejected_units
+
+    # Calculate global quality rate
+    global_quality = total_good_units / total_units if total_units > 0 else None
+
+    # Identify production records with rejection events
+    production_with_rejections = {event["production_id"] for event in quality_records}
+
+    # Display quality summary
+    print("\nQuality metrics:")
+    print(f"Total units produced: {total_units:,}")
+    print(f"Total rejected units: {total_rejected_units:,}")
+    print(f"Total good units: {total_good_units:,}")
+
+    print(f"Production records with rejections: {len(production_with_rejections):,}")
+
+    print(
+        f"Production records without rejections: "
+        f"{len(enriched_records) - len(production_with_rejections):,}"
+    )
+
+    if global_quality is not None:
+        print(f"Global quality rate: {global_quality:.2%}")
+    else:
+        print("Global quality rate: N/A")
+
+    # Inspect generated quality events
+    if quality_records:
+        print("\nFirst quality event:")
+        print(quality_records[0])
+
+        print("\nLast quality event:")
+        print(quality_records[-1])
+
+    print("\nQuality event generation completed successfully!")
+
+    return enriched_records, downtime_records, quality_records
 
 
 if __name__ == "__main__":

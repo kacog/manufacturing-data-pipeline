@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 from src.generate_synthetic_data import (
+    QUALITY_DEFECT_TYPES,
     SimulationConfig,
     aggregate_downtime_minutes,
     calculate_operating_minutes,
@@ -16,8 +17,11 @@ from src.generate_synthetic_data import (
     generate_master_data,
     generate_production_quantities,
     generate_production_schedule,
+    generate_quality_events,
+    main,
     simulate_performance,
     validate_downtime_events,
+    validate_quality_events,
 )
 
 
@@ -80,6 +84,56 @@ def test_valid_downtime_events(simulation_data):
     assert len(production_records) == 18
     assert len(downtime_records) > 0
     assert errors == []
+
+
+@pytest.fixture
+def quality_production_records():
+    """Return controlled production records for quality validation."""
+
+    timezone = ZoneInfo("America/Bogota")
+
+    start = datetime(2026, 9, 1, 6, 0, tzinfo=timezone)
+
+    return [
+        {
+            "production_id": "P000001",
+            "start_time": start,
+            "end_time": start + timedelta(hours=4),
+            "total_units": 100,
+        },
+        {
+            "production_id": "P000002",
+            "start_time": start + timedelta(hours=4),
+            "end_time": start + timedelta(hours=8),
+            "total_units": 50,
+        },
+        {
+            "production_id": "P000003",
+            "start_time": start + timedelta(hours=8),
+            "end_time": start + timedelta(hours=12),
+            "total_units": 0,
+        },
+    ]
+
+
+@pytest.fixture
+def valid_quality_event():
+    """Return a valid quality event."""
+
+    return {
+        "quality_event_id": "Q000001",
+        "production_id": "P000001",
+        "event_time": datetime(
+            2026,
+            9,
+            1,
+            8,
+            0,
+            tzinfo=ZoneInfo("America/Bogota"),
+        ),
+        "defect_type": "Underfilling",
+        "rejected_units": 10,
+    }
 
 
 def test_duplicate_downtime_id(simulation_data):
@@ -1056,3 +1110,864 @@ def test_generate_production_quantities_full_simulation():
 
     # H. Validate positive accumulated production
     assert total_produced > 0
+
+
+# QLT-VAL-001
+def test_validate_quality_events_valid(
+    quality_production_records,
+    valid_quality_event,
+):
+    """QLT-VAL-001: Valid quality events must produce no errors."""
+
+    errors = validate_quality_events(
+        quality_production_records,
+        [valid_quality_event],
+    )
+
+    assert errors == []
+
+
+# QLT-VAL-002
+def test_validate_quality_events_empty(
+    quality_production_records,
+):
+    """QLT-VAL-002: Production without quality events is valid."""
+
+    errors = validate_quality_events(
+        quality_production_records,
+        [],
+    )
+
+    assert errors == []
+
+
+# QLT-VAL-003
+def test_validate_quality_events_duplicate_id(
+    quality_production_records,
+    valid_quality_event,
+):
+    """QLT-VAL-003: Duplicate quality event IDs must be detected."""
+
+    duplicate_event = deepcopy(valid_quality_event)
+
+    duplicate_event["rejected_units"] = 5
+
+    errors = validate_quality_events(
+        quality_production_records,
+        [valid_quality_event, duplicate_event],
+    )
+
+    assert len(errors) == 1
+    assert "DQ-010" in errors[0]
+
+
+# QLT-VAL-004
+def test_validate_quality_events_unknown_production(
+    quality_production_records,
+    valid_quality_event,
+):
+    """QLT-VAL-004: Unknown production IDs must be detected."""
+
+    valid_quality_event["production_id"] = "P999999"
+
+    errors = validate_quality_events(
+        quality_production_records,
+        [valid_quality_event],
+    )
+
+    assert len(errors) == 1
+    assert "DQ-011" in errors[0]
+
+
+# QLT-VAL-005
+@pytest.mark.parametrize(
+    "field",
+    [
+        "quality_event_id",
+        "production_id",
+        "event_time",
+        "defect_type",
+        "rejected_units",
+    ],
+)
+def test_validate_quality_events_null_fields(
+    quality_production_records,
+    valid_quality_event,
+    field,
+):
+    """QLT-VAL-005: Required fields must not be null."""
+
+    valid_quality_event[field] = None
+
+    errors = validate_quality_events(
+        quality_production_records,
+        [valid_quality_event],
+    )
+
+    assert len(errors) == 1
+    assert "DQ-012" in errors[0]
+    assert field in errors[0]
+
+
+# QLT-VAL-006
+@pytest.mark.parametrize(
+    "invalid_units",
+    [
+        -1,
+        -100,
+        2.5,
+        "10",
+        True,
+        False,
+    ],
+)
+def test_validate_quality_events_invalid_rejected_units(
+    quality_production_records,
+    valid_quality_event,
+    invalid_units,
+):
+    """QLT-VAL-006: Rejected units must be non-negative integers."""
+
+    valid_quality_event["rejected_units"] = invalid_units
+
+    errors = validate_quality_events(
+        quality_production_records,
+        [valid_quality_event],
+    )
+
+    assert len(errors) == 1
+    assert "DQ-005" in errors[0]
+
+
+# QLT-VAL-007
+@pytest.mark.parametrize(
+    "rejected_units",
+    [0, 1, 50, 99, 100],
+)
+def test_validate_quality_events_valid_rejected_units(
+    quality_production_records,
+    valid_quality_event,
+    rejected_units,
+):
+    """QLT-VAL-007: Valid rejection boundaries must be accepted."""
+
+    valid_quality_event["rejected_units"] = rejected_units
+
+    errors = validate_quality_events(
+        quality_production_records,
+        [valid_quality_event],
+    )
+
+    assert errors == []
+
+
+# QLT-VAL-008
+def test_validate_quality_events_excessive_aggregated_rejections(
+    quality_production_records,
+    valid_quality_event,
+):
+    """QLT-VAL-008: Aggregated rejections cannot exceed production."""
+
+    events = []
+
+    event_data = [
+        ("Q000001", "P000001", 40),
+        ("Q000002", "P000002", 10),
+        ("Q000003", "P000001", 35),
+        ("Q000004", "P000002", 15),
+        ("Q000005", "P000001", 30),
+    ]
+
+    for event_id, production_id, rejected_units in event_data:
+        event = deepcopy(valid_quality_event)
+
+        event["quality_event_id"] = event_id
+        event["production_id"] = production_id
+        event["rejected_units"] = rejected_units
+
+        if production_id == "P000002":
+            event["event_time"] += timedelta(hours=4)
+
+        events.append(event)
+
+    errors = validate_quality_events(
+        quality_production_records,
+        events,
+    )
+
+    assert len(errors) == 1
+    assert "DQ-006" in errors[0]
+    assert "P000001" in errors[0]
+    assert "105" in errors[0]
+
+
+# QLT-VAL-009
+
+
+@pytest.mark.parametrize(
+    ("offset_seconds", "is_valid"),
+    [
+        (-1, False),
+        (0, True),
+        (7200, True),
+        (14399, True),
+        (14400, False),
+        (14401, False),
+    ],
+)
+def test_validate_quality_events_time_boundaries(
+    quality_production_records,
+    valid_quality_event,
+    offset_seconds,
+    is_valid,
+):
+    """QLT-VAL-009: Validate production window boundaries."""
+
+    production_start = quality_production_records[0]["start_time"]
+
+    valid_quality_event["event_time"] = production_start + timedelta(
+        seconds=offset_seconds
+    )
+
+    errors = validate_quality_events(
+        quality_production_records,
+        [valid_quality_event],
+    )
+
+    if is_valid:
+        assert errors == []
+    else:
+        assert len(errors) == 1
+        assert "DQ-014" in errors[0]
+
+
+# QLT-VAL-010
+@pytest.mark.parametrize(
+    "invalid_timestamp",
+    [
+        datetime(2026, 9, 1, 8, 0),
+        "2026-09-01 08:00:00",
+        123456789,
+    ],
+)
+def test_validate_quality_events_invalid_timestamp(
+    quality_production_records,
+    valid_quality_event,
+    invalid_timestamp,
+):
+    """QLT-VAL-010: Reject invalid or timezone-naive timestamps."""
+
+    valid_quality_event["event_time"] = invalid_timestamp
+
+    errors = validate_quality_events(
+        quality_production_records,
+        [valid_quality_event],
+    )
+
+    assert len(errors) == 1
+    assert "DQ-014" in errors[0]
+
+
+# QLT-VAL-011
+@pytest.mark.parametrize(
+    "invalid_defect",
+    [
+        "Unknown defect",
+        "",
+        "UnderfillingX",
+    ],
+)
+def test_validate_quality_events_invalid_defect_type(
+    quality_production_records,
+    valid_quality_event,
+    invalid_defect,
+):
+    """QLT-VAL-011: Reject defect types outside the catalog."""
+
+    valid_quality_event["defect_type"] = invalid_defect
+
+    errors = validate_quality_events(
+        quality_production_records,
+        [valid_quality_event],
+    )
+
+    assert len(errors) == 1
+    assert "Invalid defect type" in errors[0]
+
+
+# QLT-VAL-012
+def test_validate_quality_events_zero_production(
+    quality_production_records,
+    valid_quality_event,
+):
+    """QLT-VAL-012: Reject positive rejections without production."""
+
+    valid_quality_event["production_id"] = "P000003"
+
+    valid_quality_event["event_time"] = datetime(
+        2026,
+        9,
+        1,
+        15,
+        0,
+        tzinfo=ZoneInfo("America/Bogota"),
+    )
+
+    valid_quality_event["rejected_units"] = 1
+
+    errors = validate_quality_events(
+        quality_production_records,
+        [valid_quality_event],
+    )
+
+    assert len(errors) == 1
+    assert "DQ-006" in errors[0]
+    assert "P000003" in errors[0]
+
+
+# QLT-VAL-013
+@pytest.mark.parametrize(
+    "field",
+    [
+        "quality_event_id",
+        "production_id",
+        "event_time",
+        "defect_type",
+        "rejected_units",
+    ],
+)
+def test_validate_quality_events_missing_fields(
+    quality_production_records,
+    valid_quality_event,
+    field,
+):
+    """QLT-VAL-013: Detect missing required fields."""
+
+    del valid_quality_event[field]
+
+    errors = validate_quality_events(
+        quality_production_records,
+        [valid_quality_event],
+    )
+
+    assert len(errors) == 1
+    assert "DQ-012" in errors[0]
+    assert field in errors[0]
+
+
+# QLT-VAL-014
+def test_validate_quality_events_multiple_errors(
+    quality_production_records,
+    valid_quality_event,
+):
+    """QLT-VAL-014: Collect independent validation errors."""
+
+    unknown_production = deepcopy(valid_quality_event)
+    unknown_production["quality_event_id"] = "Q000002"
+    unknown_production["production_id"] = "P999999"
+
+    negative_rejections = deepcopy(valid_quality_event)
+    negative_rejections["quality_event_id"] = "Q000003"
+    negative_rejections["rejected_units"] = -5
+
+    invalid_time = deepcopy(valid_quality_event)
+    invalid_time["quality_event_id"] = "Q000004"
+    invalid_time["event_time"] += timedelta(hours=10)
+
+    events = [
+        valid_quality_event,
+        unknown_production,
+        negative_rejections,
+        invalid_time,
+    ]
+
+    errors = validate_quality_events(
+        quality_production_records,
+        events,
+    )
+
+    assert len(errors) == 3
+    assert any("DQ-011" in error for error in errors)
+    assert any("DQ-005" in error for error in errors)
+    assert any("DQ-014" in error for error in errors)
+
+
+def test_generate_quality_events_controlled(
+    quality_production_records,
+):
+    """QLT-GEN-001: Generate controlled quality events."""
+
+    config = SimulationConfig()
+
+    production = deepcopy(quality_production_records[0])
+    production["total_units"] = 15
+
+    rng = Mock()
+
+    rng.integers.side_effect = [
+        3,
+        8,
+        3600,
+        5,
+        7200,
+        2,
+        10800,
+    ]
+
+    rng.choice.return_value = "Underfilling"
+
+    events = generate_quality_events(
+        config,
+        [production],
+        rng,
+    )
+
+    assert len(events) == 3
+
+    assert [event["rejected_units"] for event in events] == [8, 5, 2]
+
+    assert sum(event["rejected_units"] for event in events) == 15
+
+    assert [event["quality_event_id"] for event in events] == [
+        "Q000001",
+        "Q000002",
+        "Q000003",
+    ]
+
+    assert all(event["production_id"] == "P000001" for event in events)
+
+    assert all(event["defect_type"] == "Underfilling" for event in events)
+
+    assert [event["event_time"] for event in events] == [
+        production["start_time"] + timedelta(hours=1),
+        production["start_time"] + timedelta(hours=2),
+        production["start_time"] + timedelta(hours=3),
+    ]
+
+    assert rng.integers.call_args_list[5].args == (1, 3)
+
+
+def test_generate_quality_events_zero_production(
+    quality_production_records,
+):
+    """QLT-GEN-002: Zero production must generate no events."""
+
+    config = SimulationConfig()
+
+    rng = Mock()
+
+    events = generate_quality_events(
+        config,
+        [quality_production_records[2]],
+        rng,
+    )
+
+    assert events == []
+
+    rng.integers.assert_not_called()
+    rng.choice.assert_not_called()
+
+
+def test_generate_quality_events_zero_events(
+    quality_production_records,
+):
+    """QLT-GEN-003: Allow production without rejection events."""
+
+    config = SimulationConfig()
+
+    rng = Mock()
+    rng.integers.return_value = 0
+
+    events = generate_quality_events(
+        config,
+        [quality_production_records[0]],
+        rng,
+    )
+
+    assert events == []
+
+    rng.integers.assert_called_once_with(0, 4)
+    rng.choice.assert_not_called()
+
+
+def test_generate_quality_events_exhausted_units(
+    quality_production_records,
+):
+    """QLT-GEN-004: Stop generating events when units are exhausted."""
+
+    config = SimulationConfig()
+
+    production = deepcopy(quality_production_records[0])
+    production["total_units"] = 5
+
+    rng = Mock()
+
+    rng.integers.side_effect = [
+        3,
+        5,
+        3600,
+    ]
+
+    rng.choice.return_value = "Underfilling"
+
+    events = generate_quality_events(
+        config,
+        [production],
+        rng,
+    )
+
+    assert len(events) == 1
+    assert events[0]["rejected_units"] == 5
+
+    assert rng.integers.call_count == 3
+    assert rng.integers.call_args_list[1].args == (1, 6)
+
+
+def test_generate_quality_events_insufficient_remaining_units(
+    quality_production_records,
+):
+    """QLT-GEN-005: Stop when remaining units fall below the minimum."""
+
+    config = SimulationConfig(
+        min_rejected_units=3,
+        max_rejected_units=8,
+    )
+
+    production = deepcopy(quality_production_records[0])
+    production["total_units"] = 10
+
+    rng = Mock()
+
+    rng.integers.side_effect = [
+        3,
+        8,
+        3600,
+    ]
+
+    rng.choice.return_value = "Underfilling"
+
+    events = generate_quality_events(
+        config,
+        [production],
+        rng,
+    )
+
+    assert len(events) == 1
+    assert events[0]["rejected_units"] == 8
+    assert rng.integers.call_count == 3
+
+
+def test_generate_quality_events_continue_after_zero_production(
+    quality_production_records,
+):
+    """QLT-GEN-006: Continue processing after zero production."""
+
+    config = SimulationConfig()
+
+    records = [
+        quality_production_records[2],
+        quality_production_records[0],
+    ]
+
+    rng = Mock()
+
+    rng.integers.side_effect = [
+        1,
+        5,
+        3600,
+    ]
+
+    rng.choice.return_value = "Underfilling"
+
+    events = generate_quality_events(
+        config,
+        records,
+        rng,
+    )
+
+    assert len(events) == 1
+    assert events[0]["production_id"] == "P000001"
+    assert events[0]["rejected_units"] == 5
+
+
+@pytest.mark.parametrize(
+    ("config_values", "expected_error"),
+    [
+        (
+            {"min_quality_events": -1},
+            "Invalid quality event limits",
+        ),
+        (
+            {"min_quality_events": 5, "max_quality_events": 3},
+            "Invalid quality event limits",
+        ),
+        (
+            {"min_rejected_units": 0},
+            "Invalid rejected unit limits",
+        ),
+        (
+            {"min_rejected_units": -1},
+            "Invalid rejected unit limits",
+        ),
+        (
+            {"min_rejected_units": 10, "max_rejected_units": 5},
+            "Invalid rejected unit limits",
+        ),
+    ],
+)
+def test_generate_quality_events_invalid_config(
+    quality_production_records,
+    config_values,
+    expected_error,
+):
+    """QLT-GEN-007: Reject invalid simulation configurations."""
+
+    config = SimulationConfig(**config_values)
+
+    rng = np.random.default_rng(config.seed)
+
+    with pytest.raises(ValueError, match=expected_error):
+        generate_quality_events(
+            config,
+            quality_production_records,
+            rng,
+        )
+
+
+def test_generate_quality_events_reproducibility(
+    quality_production_records,
+):
+    """QLT-GEN-008: Equal seeds must generate identical events."""
+
+    config = SimulationConfig(
+        min_quality_events=1,
+        max_quality_events=3,
+    )
+
+    rng_1 = np.random.default_rng(config.seed)
+    rng_2 = np.random.default_rng(config.seed)
+
+    events_1 = generate_quality_events(
+        config,
+        quality_production_records,
+        rng_1,
+    )
+
+    events_2 = generate_quality_events(
+        config,
+        quality_production_records,
+        rng_2,
+    )
+
+    assert events_1
+    assert events_1 == events_2
+
+
+def test_generate_quality_events_does_not_mutate_inputs(
+    quality_production_records,
+):
+    """QLT-GEN-009: Preserve original production records."""
+
+    config = SimulationConfig(
+        min_quality_events=1,
+        max_quality_events=3,
+    )
+
+    rng = np.random.default_rng(config.seed)
+
+    original_records = deepcopy(quality_production_records)
+
+    events = generate_quality_events(
+        config,
+        quality_production_records,
+        rng,
+    )
+
+    assert events
+    assert quality_production_records == original_records
+
+
+@pytest.mark.parametrize("seed", [0, 1, 42, 100, 999])
+def test_generate_quality_events_integrity(
+    quality_production_records,
+    seed,
+):
+    """QLT-GEN-010: Generated events must satisfy quality rules."""
+
+    config = SimulationConfig(
+        seed=seed,
+        min_quality_events=1,
+        max_quality_events=3,
+    )
+
+    rng = np.random.default_rng(config.seed)
+
+    events = generate_quality_events(
+        config,
+        quality_production_records,
+        rng,
+    )
+
+    errors = validate_quality_events(
+        quality_production_records,
+        events,
+    )
+
+    assert events
+    assert errors == []
+
+    event_ids = [event["quality_event_id"] for event in events]
+
+    assert len(event_ids) == len(set(event_ids))
+
+    assert all(event["defect_type"] in QUALITY_DEFECT_TYPES for event in events)
+
+    assert all(
+        1 <= event["rejected_units"] <= config.max_rejected_units for event in events
+    )
+
+    assert all(event["production_id"] != "P000003" for event in events)
+
+    for production in quality_production_records:
+        production_events = [
+            event
+            for event in events
+            if event["production_id"] == production["production_id"]
+        ]
+
+        total_rejected = sum(event["rejected_units"] for event in production_events)
+
+        assert total_rejected <= production["total_units"]
+
+        if production["total_units"] > 0:
+            assert 1 <= len(production_events) <= 3
+
+
+def test_generate_quality_events_negative_production(
+    quality_production_records,
+):
+    """QLT-GEN-011: Reject negative production quantities."""
+
+    config = SimulationConfig()
+
+    production = deepcopy(quality_production_records[0])
+    production["total_units"] = -1
+
+    rng = np.random.default_rng(config.seed)
+
+    with pytest.raises(ValueError, match="Total units cannot be negative"):
+        generate_quality_events(
+            config,
+            [production],
+            rng,
+        )
+
+
+@pytest.mark.parametrize(
+    ("duration", "expected_error"),
+    [
+        (timedelta(hours=-1), "Invalid production window"),
+        (timedelta(seconds=0), "Invalid production window"),
+        (
+            timedelta(milliseconds=500),
+            "Production window must be at least one second",
+        ),
+    ],
+)
+def test_generate_quality_events_invalid_production_window(
+    quality_production_records,
+    duration,
+    expected_error,
+):
+    """QLT-GEN-012: Reject invalid production windows."""
+
+    config = SimulationConfig()
+
+    production = deepcopy(quality_production_records[0])
+
+    production["end_time"] = production["start_time"] + duration
+
+    rng = np.random.default_rng(config.seed)
+
+    with pytest.raises(ValueError, match=expected_error):
+        generate_quality_events(
+            config,
+            [production],
+            rng,
+        )
+
+
+def test_generate_quality_events_empty_production():
+    """QLT-GEN-013: Empty production input returns no events."""
+
+    config = SimulationConfig()
+
+    rng = Mock()
+
+    events = generate_quality_events(
+        config,
+        [],
+        rng,
+    )
+
+    assert events == []
+    rng.integers.assert_not_called()
+    rng.choice.assert_not_called()
+
+
+def test_full_simulation_reproducibility_with_quality():
+    """INT-009: Verify reproducibility of all synthetic datasets."""
+
+    production_1, downtime_1, quality_1 = main()
+
+    production_2, downtime_2, quality_2 = main()
+
+    # Verify non-empty datasets
+    assert production_1
+    assert downtime_1
+    assert quality_1
+
+    # Verify expected production cardinality
+    assert len(production_1) == 1620
+
+    # Verify complete dataset reproducibility
+    assert production_1 == production_2
+    assert downtime_1 == downtime_2
+    assert quality_1 == quality_2
+
+    # Verify production ID uniqueness
+    production_ids = {record["production_id"] for record in production_1}
+
+    assert len(production_ids) == len(production_1)
+
+    # Verify downtime referential integrity
+    assert all(event["production_id"] in production_ids for event in downtime_1)
+
+    # Verify quality referential integrity
+    assert all(event["production_id"] in production_ids for event in quality_1)
+
+    # Verify global production balance
+    total_units = sum(record["total_units"] for record in production_1)
+
+    total_rejected = sum(event["rejected_units"] for event in quality_1)
+
+    assert total_units > 0
+    assert 0 <= total_rejected <= total_units
+
+    # Verify rejection limits independently per production
+    rejected_by_production = {}
+
+    for event in quality_1:
+        production_id = event["production_id"]
+
+        rejected_by_production[production_id] = (
+            rejected_by_production.get(production_id, 0) + event["rejected_units"]
+        )
+
+    for record in production_1:
+        rejected = rejected_by_production.get(
+            record["production_id"],
+            0,
+        )
+
+        assert 0 <= rejected <= record["total_units"]
